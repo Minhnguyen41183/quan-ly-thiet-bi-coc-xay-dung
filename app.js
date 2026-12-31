@@ -2195,6 +2195,14 @@ async function template() {
 }
 async function exjLib() { if (window.ExcelJS) return; await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'vendor/exceljs-4.4.0.min.js'; s.onload = ok; s.onerror = () => no(new Error('Không tải được thư viện Excel')); document.head.append(s); }); }
 // Báo cáo Excel: trang Dashboard cho Ban lãnh đạo + các sheet dữ liệu (cùng tiêu đề với file mẫu, nhập lại được)
+// định mức lọc, dầu để xuất: các máy cùng model có định mức giống hệt nhau thì ghi chung theo model, còn lại ghi theo từng máy
+function kitGroups() {
+  const sig = e => JSON.stringify((S.kitsBy?.[e.id] || []).map(k => [k.part_code || '', k.part_name, k.equiv || '', k.unit, +k.qty, k.levels])), by = {}, out = [], codes = new Set(S.eq.map(e => norm(e.code)));
+  for (const e of S.eq) (by[norm(e.model) || '|' + e.code] ??= []).push(e);
+  for (const L of Object.values(by)) { const m = String(L[0].model || '').trim();
+    if (L.length > 1 && m && !codes.has(norm(m)) && L.every(e => sig(e) === sig(L[0]))) out.push([m, L.length, S.kitsBy?.[L[0].id] || []]); else for (const e of L) out.push([e.code, 1, S.kitsBy?.[e.id] || []]); }
+  return out;
+}
 async function exportAll(from, to) {
   from = from || today().slice(0, 8) + '01'; to = to || today();
   toast('Đang lập báo cáo…'); await exjLib();
@@ -2283,8 +2291,8 @@ async function exportAll(from, to) {
 
   // ===== sheet dữ liệu =====
   const data = {
-    DinhMucBD: S.eq.flatMap(e => (S.kitsBy?.[e.id] || []).map(k => [e.code, 1, k.part_code, k.part_name, k.equiv, k.unit, +k.qty, lvTxt(k.levels)])),
-    ThietBi: S.eq.map(e => [e.code, e.name, e.grp, e.brand, e.model, e.serial, e.year, e.site, e.operator, e.status, e.meter0, e.pm0, e.pm_interval, e.need_kd ? 'C' : 'K', e.need_bh ? 'C' : 'K', e.fuel_norm, e.value == null ? null : +e.value, dt(e.buy_date), e.life_years == null ? null : +e.life_years, e.rate_hour == null ? null : +e.rate_hour, e.note, e.is_main ? 'C' : 'K', e.pm_unit === 'km' ? 'km' : 'giờ', e.use_unit]),
+    DinhMucBD: kitGroups().flatMap(([to, n, L]) => L.map(k => [to, n, k.part_code, k.part_name, k.equiv, k.unit, +k.qty, lvTxt(k.levels)])),
+    ThietBi: S.eq.map(e => [e.code, e.name, e.grp, e.brand, e.model, e.serial, e.year, e.site, e.operator, e.status, info(e).cur, S.st[e.id]?.last_pm_meter ?? e.pm0, e.pm_interval, e.need_kd ? 'C' : 'K', e.need_bh ? 'C' : 'K', e.fuel_norm, e.value == null ? null : +e.value, dt(e.buy_date), e.life_years == null ? null : +e.life_years, e.rate_hour == null ? null : +e.rate_hour, e.note, e.is_main ? 'C' : 'K', e.pm_unit === 'km' ? 'km' : 'giờ', e.use_unit]),
     GioHoatDong: h.map(x => [code(x.equipment_id), dt(x.log_date), x.meter == null ? null : +x.meter, x.state, x.fuel == null ? null : +x.fuel, x.note]),
     BaoDuong: m.map(x => [code(x.equipment_id), dt(x.done_date), +x.meter, x.cap || (+x.level >= 500 ? 'C2' : 'C1'), x.items, +x.cost, x.done_by]),
     KiemDinh_BaoHiem: c.map(x => [code(x.equipment_id), x.kind, x.number, x.issuer, dt(x.issue_date), dt(x.expiry_date), +x.cost]),
@@ -2310,14 +2318,26 @@ async function exportAll(from, to) {
   if ((stock || []).length) sheet('KhoPhuTung', ['Mã', 'Tên hàng', 'Loại hàng', 'ĐVT', 'Tồn kho', 'Tồn tối thiểu', 'Đơn giá', 'Giá trị tồn', 'Vị trí', 'Dùng cho máy', 'Trạng thái'],
     stock.map(x => [x.code, x.name, x.category, x.unit, +x.on_hand, +x.min_qty, +x.unit_price, Math.max(0, x.on_hand) * x.unit_price, x.location, x.fits, +x.min_qty > 0 && +x.on_hand <= +x.min_qty ? 'Cần đặt thêm' : 'Đủ']), t => /Tồn/.test(t) ? '#,##0.##' : /Đơn giá|Giá trị/.test(t) ? VND : null);
 
+  // sheet cuối: bản chụp đủ mọi bảng để tải file này lên lại khi mất dữ liệu; BLĐ chỉ xem nên không kèm
+  let bk = null;
+  if (!ro()) { bk = await snapshot(BK_TABLES.filter(t => t !== 'tb_members')); const s = wb.addWorksheet(RS_SHEET, { properties: { tabColor: { argb: 'FF9CA3AF' } } });
+    s.columns = [{ width: 22 }, { width: 8 }, { width: 90 }];
+    s.addRow(['Web dùng sheet này để khôi phục khi bạn tải file lên lại. Không sửa, không xóa. Sửa số liệu ở các sheet khác không làm đổi sheet này.']).font = { bold: true, color: { argb: RED } };
+    s.addRow(['Bảng', 'Phần', 'Dữ liệu']).font = { bold: true };
+    const { tables, ...meta } = bk; for (const [t, v] of [['_meta', meta], ...Object.entries(tables)]) cellCut(JSON.stringify(v)).forEach((x, i) => s.addRow([t, i + 1, x])); }
+
   xlFixInt(wb); const buf = await wb.xlsx.writeBuffer(), a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); a.download = `bao-cao-thiet-bi-${from}-den-${to}.xlsx`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  if (bk) { await q(sb.from('tb_settings').update({ last_backup_at: bk.created_at }).eq('id', 1)); S.set.last_backup_at = bk.created_at; await render(false); }
   toast('Đã xuất báo cáo');
 }
 let XP = null; // kế hoạch nhập
 async function parseImport(file) {
+  XP = null;
+  if (/\.json$/i.test(file.name)) { let bk; try { bk = JSON.parse(await file.text()); } catch { throw new Error('Tệp sao lưu bị hỏng hoặc tải về chưa đủ'); } XP = await restorePlan(bk, file.name); return; }
   await xlsxLib();
   const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  if (wb.SheetNames.includes(RS_SHEET)) { XP = await restorePlan(readSnap(wb.Sheets[RS_SHEET]), file.name); return; }
   const tb = readSheet(wb, 'ThietBi', TB_COLS), gio = readSheet(wb, 'GioHoatDong'), bd = readSheet(wb, 'BaoDuong'), gt = readSheet(wb, 'KiemDinh_BaoHiem'), scNew = readSheet(wb, 'Chi_tiet_sc'), scOld = readSheet(wb, 'SuaChua', XS_SC_OLD), kx = readSheet(wb, 'NhapXuatKho'), da = readSheet(wb, 'DuAn'), vt = readSheet(wb, 'VatTuBD'), dmL = readSheet(wb, 'DinhMucBD'), dmM = readSheet(wb, 'DinhMucBD', KM_COLS);
   const str = v => String(v ?? '').trim();
   const codeMap = new Map([...S.eq.map(e => [norm(e.code), e.code]), ...tb.map(r => [norm(r.code), String(r.code).trim()])]);
@@ -2367,6 +2387,13 @@ async function parseImport(file) {
   const kitsAll = [...kitBy].map(([code, k]) => ({ code, ...k, old: S.kitsBy?.[S.byCode[code]?.id] || [] })), kits = kitsAll.filter(k => kSig(k.rows) !== kSig(k.old));
   // chỉ đưa vào kho vật tư mới có dùng ở định mức hoặc có đơn giá; danh mục điền sẵn chưa dùng thì bỏ qua
   const partsNew = Object.entries(vtBy).filter(([k, p]) => (used.has(k) || p.unit_price > 0) && !partsWeb.some(w => norm(w.code) === k)).map(([, { code, name, unit, category, unit_price }]) => ({ code, name, unit, category, unit_price }));
+  // lần bảo dưỡng, giấy tờ đã nhập tay trên web thì bỏ qua, không ghi thêm dòng thứ hai
+  if (maint.length || certs.length) {
+    const [exM, exC] = await Promise.all([all('tb_maintenance', 'id,equipment_id,done_date,meter,cost,import_key', x => x.order('id')), all('tb_certificates', 'id,equipment_id,kind,number,expiry_date,import_key', x => x.order('id'))]);
+    const cd = id => S.byId[id]?.code, mS = new Set(exM.filter(m => !m.import_key?.startsWith('BD|')).map(m => [cd(m.equipment_id), m.done_date, +m.meter, Math.round(+m.cost || 0)].join('|'))), cS = new Set(exC.filter(c => !c.import_key).map(c => [cd(c.equipment_id), c.kind, norm(c.number), c.expiry_date].join('|')));
+    const drop = (a, f) => { for (let i = a.length - 1; i >= 0; i--) if (f(a[i])) a.splice(i, 1); };
+    drop(maint, m => mS.has([m.code, m.done_date, +m.meter, Math.round(m.cost)].join('|'))); drop(certs, c => cS.has([c.code, c.kind, norm(c.number), c.expiry_date].join('|')));
+  }
   const reps = {};
   // 1) đọc sheet Chi_tiet_sc chuẩn công ty (16 cột, gộp theo Mã TB + Ngày + Dự án + Loại TT + Ngày hoàn ứng)
   const sc2 = {};
@@ -2448,6 +2475,7 @@ async function parseImport(file) {
   XP = { eq, hours, maint, certs, pmMv, pmMvSkip, reps: repsNew, repsSkip, docs: Object.values(docs), err: [...new Set(err)], name: file.name, newSites, pjNew, partsNew, kits, kitSame: kitsAll.length - kits.length };
 }
 async function runImport(say) {
+  if (XP.rs) return runRestore(say, !!$('#rs-ov')?.checked);
   const P = XP; let n = 0;
   if (P.newSites?.length) throw new Error(`Có ${P.newSites.length} tên dự án chưa có trong Danh mục dự án (${P.newSites.join(', ')}). Hãy sửa đúng tên trong file Excel hoặc thêm trước tại Thiết bị → Danh mục dự án.`);
   if (P.pjNew?.length) { say('Đang thêm dự án…'); await q(sb.from('tb_projects').insert(P.pjNew.map(x => ({ ...x, active: true, kind: /^kho/i.test(x.name) ? 'kho' : /^xưởng/i.test(x.name) ? 'xuong' : 'du_an', company_id: F.co || null })))); }
@@ -2525,14 +2553,120 @@ async function runImport(say) {
 // ---------- sao lưu: tải toàn bộ bảng dữ liệu về một tệp; ảnh, chứng từ không nằm trong tệp ----------
 const BK_TABLES = ['tb_companies', 'tb_settings', 'tb_projects', 'tb_members', 'tb_equipment', 'tb_operators', 'tb_pm_tasks', 'tb_pm_kits', 'tb_pm_plan', 'tb_pm_req', 'tb_hour_logs', 'tb_maintenance', 'tb_certificates', 'tb_repairs', 'tb_repair_items', 'tb_rep_plan', 'tb_checks', 'tb_transfers', 'tb_parts', 'tb_stock_docs', 'tb_stock_moves', 'tb_files'];
 const BK_DAYS = 7, bkAge = () => { const t = S.set?.last_backup_at; return t ? Math.floor((Date.now() - new Date(t)) / 864e5) : null; };
+async function snapshot(list = BK_TABLES) {
+  const tables = {}; for (const t of list) tables[t] = await all(t, '*', x => x.order('id')); // lỗi một bảng thì dừng, không tạo tệp thiếu
+  return { app: BK_APP, version: 1, created_at: new Date().toISOString(), counts: Object.fromEntries(list.map(t => [t, tables[t].length])), tables };
+}
 async function backup() {
-  toast('Đang tạo tệp sao lưu…'); const tables = {};
-  for (const t of BK_TABLES) tables[t] = await all(t, '*', x => x.order('id')); // lỗi một bảng thì dừng, không tạo tệp thiếu
-  const at = new Date().toISOString(), a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify({ app: 'quan-ly-thiet-bi-fpl', version: 1, created_at: at, counts: Object.fromEntries(BK_TABLES.map(t => [t, tables[t].length])), tables })], { type: 'application/json' }));
+  toast('Đang tạo tệp sao lưu…'); const bk = await snapshot(), a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(bk)], { type: 'application/json' }));
   a.download = `sao-luu-thiet-bi-${today()}.json`; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
-  await q(sb.from('tb_settings').update({ last_backup_at: at }).eq('id', 1)); await loadCore(); await render(true);
-  toast(`Đã tạo tệp sao lưu ${nf(sum(BK_TABLES, t => tables[t].length))} dòng dữ liệu`);
+  await q(sb.from('tb_settings').update({ last_backup_at: bk.created_at }).eq('id', 1)); await loadCore(); await render(true);
+  toast(`Đã tạo tệp sao lưu ${nf(sum(Object.values(bk.counts), n => n))} dòng dữ liệu`);
+}
+
+// ---------- khôi phục: tải file đã xuất (Excel hoặc tệp sao lưu) lên lại để bù phần dữ liệu bị mất ----------
+const BK_APP = 'quan-ly-thiet-bi-fpl', RS_SHEET = 'DuLieuKhoiPhuc';
+// cắt chuỗi JSON vừa một ô Excel (tối đa 32767 ký tự). Ký tự Excel có thể làm hỏng thì ghi dạng \uXXXX; không cắt ngay cạnh dấu cách vì Excel có thể bỏ mất
+function cellCut(j) {
+  j = j.replace(/[\ud800-\udfff\ufffe\uffff\u007f-\u009f]|_(?=x)/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  const out = []; for (let i = 0; i < j.length;) { let k = Math.min(j.length, i + 32000); while (k < j.length && k > i + 1 && (j[k] === ' ' || j[k - 1] === ' ')) k--; out.push(j.slice(i, k)); i = k; } return out;
+}
+function readSnap(ws) {
+  const txt = {}; for (const [t, , v] of XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true }).slice(2)) if (t) txt[t] = (txt[t] || '') + v;
+  try { const { _meta, ...tb } = txt; return { ...JSON.parse(_meta), tables: Object.fromEntries(Object.entries(tb).map(([t, v]) => [t, JSON.parse(v)])) }; }
+  catch { throw new Error(`sheet ${RS_SHEET} đã bị sửa hoặc thiếu, không khôi phục được từ file này`); }
+}
+// thứ tự khôi phục (bảng gốc trước). nk: khóa nhận ra dòng đã có dù mã dòng khác; ref: cột trỏ sang bảng khác; own: dòng con, đi theo dòng cha
+const low = v => String(v ?? '').trim().toLowerCase(), key = (...a) => a.some(v => v == null || v === '') ? null : a.join('|');
+const RS = {
+  tb_companies: { t: 'Công ty', nk: r => low(r.name) },
+  tb_projects: { t: 'Dự án', nk: r => low(r.name), ref: { company_id: 'tb_companies' } },
+  tb_equipment: { t: 'Thiết bị', nk: r => r.code, ref: { company_id: 'tb_companies' } },
+  tb_operators: { t: 'Lái máy, chứng chỉ', ref: { equipment_id: 'tb_equipment', company_id: 'tb_companies' } },
+  tb_pm_tasks: { t: 'Đầu việc bảo dưỡng', nk: r => key(r.grp_key, r.interval_h, low(r.task)) },
+  tb_pm_kits: { t: 'Định mức lọc, dầu', ref: { equipment_id: 'tb_equipment' }, own: ['equipment_id'], empty: true },
+  tb_hour_logs: { t: 'Giờ, nhiên liệu', nk: r => key(r.equipment_id, r.log_date), ref: { equipment_id: 'tb_equipment' }, day: 'log_date' },
+  tb_maintenance: { t: 'Bảo dưỡng', nk: r => r.import_key, ref: { equipment_id: 'tb_equipment' }, day: 'done_date' },
+  tb_certificates: { t: 'Kiểm định, bảo hiểm', nk: r => r.import_key, ref: { equipment_id: 'tb_equipment' } },
+  tb_repairs: { t: 'Phiếu sửa chữa', nk: r => r.import_key, ref: { equipment_id: 'tb_equipment' }, day: 'repair_date' },
+  tb_repair_items: { t: 'Vật tư sửa chữa', ref: { repair_id: 'tb_repairs' }, own: ['repair_id'] },
+  tb_rep_plan: { t: 'Kế hoạch sửa chữa', ref: { equipment_id: 'tb_equipment', repair_id: 'tb_repairs' } },
+  tb_pm_plan: { t: 'Kế hoạch bảo dưỡng', nk: r => key(r.period, r.equipment_id), ref: { equipment_id: 'tb_equipment' } },
+  tb_pm_req: { t: 'Dự trù vật tư', nk: r => key(r.period, r.equipment_id, r.part_key), ref: { equipment_id: 'tb_equipment' } },
+  tb_checks: { t: 'Kiểm tra trước ca', ref: { equipment_id: 'tb_equipment' } },
+  tb_transfers: { t: 'Điều chuyển', ref: { equipment_id: 'tb_equipment', from_company: 'tb_companies', to_company: 'tb_companies' } },
+  tb_parts: { t: 'Danh mục vật tư', nk: r => r.code, ref: { company_id: 'tb_companies' } },
+  tb_stock_docs: { t: 'Phiếu kho', ref: { company_id: 'tb_companies' } },
+  tb_stock_moves: { t: 'Dòng nhập, xuất kho', ref: { part_id: 'tb_parts', equipment_id: 'tb_equipment', doc_id: 'tb_stock_docs', maint_id: 'tb_maintenance' }, own: ['doc_id', 'maint_id'], day: 'move_date' },
+  tb_files: { t: 'Liên kết ảnh, chứng từ', nk: r => r.path, ref: { equipment_id: 'tb_equipment' } },
+  tb_settings: { t: 'Cài đặt' },
+};
+const RS_MUST = { tb_operators: [], tb_rep_plan: ['equipment_id'], tb_stock_moves: ['part_id'] }; // cột bắt buộc có dòng gốc; bảng khác: equipment_id, repair_id
+const RS_SKIP = new Set(['id', 'created_at', 'updated_at', 'last_backup_at', 'lock_before']);
+// so file với web: add = web đang thiếu; chg = có nhưng khác file; del = dòng con thừa so với file (chỉ xóa khi chọn đưa về đúng như file)
+async function restorePlan(bk, name) {
+  if (bk?.app !== BK_APP || !bk.tables || !bk.counts) throw new Error('đây không phải file sao lưu của web này');
+  for (const [t, n] of Object.entries(bk.counts)) if (bk.tables[t]?.length !== n) throw new Error('file sao lưu bị thiếu dữ liệu, không dùng được');
+  const P = { rs: true, bk, name, at: bk.created_at, add: {}, chg: {}, del: {}, link: {}, have: {}, eqSt: [], lost: 0 }, map = {}, isNew = {}, ids = {};
+  for (const [t, d] of Object.entries(RS)) {
+    const cur = await all(t, '*', x => x.order('id')), byId = new Map(cur.map(r => [r.id, r])), byNk = new Map(d.nk ? cur.map(r => [d.nk(r), r]).filter(([k]) => k) : []);
+    const add = P.add[t] = [], chg = P.chg[t] = [], del = P.del[t] = [], link = P.link[t] = [], m = map[t] = new Map(), nw = isNew[t] = new Set(), used = new Set(), own = r => { const c = d.own?.find(c => r[c]); return c && c + r[c]; };
+    const kids = new Set(d.own ? cur.map(own) : []), must = RS_MUST[t] || ['equipment_id', 'repair_id'], held = new Set();
+    P.have[t] = bk.tables[t]?.length || 0;
+    for (const r0 of bk.tables[t] || []) {
+      const r = { ...r0 }; let bad = false;
+      for (const [c, rt] of Object.entries(d.ref || {})) if (r[c]) { r[c] = map[rt].get(r[c]) ?? r[c]; if (!ids[rt].has(r[c])) { if (must.includes(c)) bad = true; r[c] = null; } }
+      if (bad) { P.lost++; continue; }
+      const hit = byId.get(r.id) || (d.nk && byNk.get(d.nk(r))) || (t === 'tb_companies' && cur.length === 1 && bk.tables[t].length === 1 ? cur[0] : null);
+      if (hit) { m.set(r0.id, hit.id); if (used.has(hit.id)) continue; used.add(hit.id); r.id = hit.id;
+        const df = Object.keys(r).filter(k => !RS_SKIP.has(k) && JSON.stringify(r[k]) !== JSON.stringify(hit[k]));
+        if (df.length) { chg.push(r); for (const [c, rt] of Object.entries(d.ref || {})) if (r[c] && !hit[c] && isNew[rt].has(r[c])) link.push({ id: r.id, c, v: r[c] }); } // xóa máy làm dòng này mất liên kết, nối lại
+        continue; }
+      // dòng con của phiếu còn trên web: phiếu đã được sửa sau ngày xuất, không tự thêm kẻo thành hai lần
+      const oc = (d.own || []).filter(c => r[c]);
+      if (oc.length && !oc.some(c => isNew[d.ref[c]].has(r[c])) && !(d.empty && !kids.has(own(r)))) { chg.push(r); held.add(r.id); continue; }
+      add.push(r); nw.add(r.id);
+    }
+    if (d.own) { const inFile = new Set(d.own.flatMap(c => (bk.tables[d.ref[c]] || []).map(x => c + (map[d.ref[c]].get(x.id) ?? x.id)))); for (const r of cur) if (!used.has(r.id) && own(r) && inFile.has(own(r))) del.push(r.id); }
+    ids[t] = new Set([...byId.keys(), ...nw, ...held]);
+    if (t === 'tb_equipment') P.eqSt = (bk.tables[t] || []).map(r => ({ id: m.get(r.id) ?? r.id, status: r.status, isNew: nw.has(r.id) }));
+  }
+  const lk = S.set?.lock_before, old = k => lk ? sum(Object.entries(RS), ([t, d]) => d.day ? P[k][t].filter(r => r[d.day] < lk).length : 0) : 0;
+  P.lockAdd = old('add'); P.lockChg = old('chg');
+  const tot = k => sum(Object.values(P[k]), a => a.length); P.nAdd = tot('add'); P.nChg = tot('chg'); P.nDel = tot('del');
+  return P;
+}
+async function runRestore(say, ov) {
+  const P = XP, chunks = (a, k) => Array.from({ length: Math.ceil(a.length / k) }, (_, i) => a.slice(i * k, i * k + k)), n0 = P.nAdd + (ov ? P.nChg : 0);
+  if (P.lockAdd || ov && P.lockChg) throw new Error(`có số liệu trước ngày khóa sổ ${fd(S.set.lock_before)}. Hãy bỏ ngày khóa sổ ở Người dùng và cài đặt, khôi phục xong thì đặt lại`);
+  const group = async (t, L, col) => { const g = new Map(); for (const r of L) { if (!g.has(r[col])) g.set(r[col], []); g.get(r[col]).push(r.id); } for (const [v, a] of g) for (const c of chunks(a, 100)) await q(sb.from(t).update({ [col]: v }).in('id', c)); };
+  for (const [t, d] of Object.entries(RS)) {
+    const L = t === 'tb_settings' ? [] : [...P.add[t], ...(ov ? P.chg[t] : [])];
+    if (t === 'tb_settings' && ov) for (const r of P.chg[t]) await q(sb.from(t).update(Object.fromEntries(Object.entries(r).filter(([k]) => !RS_SKIP.has(k)))).eq('id', r.id));
+    if (L.length) say(`Đang khôi phục ${d.t} (${nf(L.length)} dòng)…`);
+    for (const c of chunks(L, 400)) await q(sb.from(t).upsert(c, { onConflict: 'id' }));
+    if (t === 'tb_hour_logs' && L.length) await group(t, L, 'entered_by'); // máy chủ tự ghi tên người đang nhập; trả lại tên người nhập cũ
+    if (!ov) for (const c of new Set(P.link[t].map(x => x.c))) await group(t, P.link[t].filter(x => x.c === c).map(x => ({ id: x.id, [c]: x.v })), c);
+    if (ov) for (const c of chunks(P.del[t], 100)) await q(sb.from(t).delete().in('id', c));
+  }
+  // thêm giờ và phiếu hỏng làm máy chủ tự đổi trạng thái máy; đặt lại đúng như trong file
+  await group('tb_equipment', P.eqSt.filter(e => ov || e.isNew), 'status');
+  say('Đang kiểm tra lại…'); await loadCore();
+  const bad = (await restorePlan(P.bk, P.name)); const left = bad.nAdd + (ov ? bad.nChg + bad.nDel : 0);
+  if (left) throw new Error(`đã khôi phục nhưng còn ${nf(left)} dòng chưa khớp file, hãy chọn lại file để xem`);
+  return `Đã khôi phục ${nf(n0)} dòng từ ${P.name}. Đã kiểm tra lại: không còn dòng nào thiếu so với file.`;
+}
+function drawRestore(P) {
+  const rows = Object.entries(RS).filter(([t]) => P.have[t] || P.add[t].length), can = P.nAdd || P.nChg || P.nDel;
+  return `<h2>Khôi phục từ file: ${esc(P.name)}</h2>
+    <p>File xuất lúc <b>${new Date(P.at).toLocaleString('vi-VN')}</b>. ${can ? `Web đang thiếu <b>${nf(P.nAdd)}</b> dòng so với file.` : '<b>Web đang khớp với file, không cần khôi phục.</b>'}</p>
+    ${tbl('stack', ['Loại dữ liệu', '#Trong file', '#Web đang thiếu, sẽ thêm', '#Đang khác file'], rows.map(([t, d]) => `<tr><td>${d.t}</td><td class="n">${nf(P.have[t])}</td><td class="n">${P.add[t].length ? `<b>${nf(P.add[t].length)}</b>` : '0'}</td><td class="n">${nf(P.chg[t].length + P.del[t].length)}</td></tr>`))}
+    <p class="note">Mặc định chỉ thêm dòng đang thiếu, không đụng tới số liệu đang có trên web. Dòng bạn đã chủ động xóa sau ngày xuất cũng được thêm lại. Web chỉ đọc sheet ${RS_SHEET}; số liệu sửa tay ở các sheet khác không được nhập. Không gồm tài khoản người dùng và nội dung ảnh, chứng từ.</p>
+    ${P.lost ? `<p class="err">${nf(P.lost)} dòng trong file không còn máy hoặc phiếu gốc nên bỏ qua.</p>` : ''}
+    ${P.lockAdd || P.lockChg ? `<p class="err">Có số liệu trước ngày khóa sổ ${fd(S.set.lock_before)}. Hãy bỏ ngày khóa sổ ở <a href="#nguoi-dung">Người dùng và cài đặt</a> trước, khôi phục xong thì đặt lại.</p>` : ''}
+    ${P.nChg || P.nDel ? `<p><label style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" id="rs-ov" style="width:auto;margin-top:4px"><span>Đưa cả ${nf(P.nChg + P.nDel)} dòng đang khác về đúng như trong file. Chỉ chọn khi số liệu trên web bị sai: mọi sửa đổi sau ngày xuất ở các dòng này sẽ mất.</span></label></p>` : ''}
+    <div class="bar">${can ? '<button class="btn y" data-act="do-import">Khôi phục dữ liệu</button>' : ''}<button class="btn ghost" data-act="cancel-import">${can ? 'Hủy' : 'Đóng'}</button><span id="imsg" class="note"></span></div>`;
 }
 
 VIEWS.excel = {
@@ -2542,11 +2676,11 @@ VIEWS.excel = {
     return `<h1 class="pad">Nhập, xuất Excel</h1>
       <div class="cards">
         <div class="card"><h3>1. Tải file mẫu</h3><p>Lần đầu chỉ cần điền 2 sheet: <b style="display:inline;font-size:inherit">ThietBi</b> và <b style="display:inline;font-size:inherit">DinhMucBD</b> (lọc, dầu theo model máy). Ba sheet còn lại điền khi có số liệu: kiểm định &amp; bảo hiểm, chi tiết sửa chữa (<code>Chi_tiet_sc</code> đúng mẫu công ty), nhập xuất kho dự án.</p><button class="btn" data-act="tpl">Tải file mẫu</button></div>
-        <div class="card"><h3>2. Upload file chi phí / dữ liệu</h3><p><b>Upload trực tiếp file <code>TH_Chi_Phí_Sửa_Chữa</code> của công ty (sheet <code>Chi_tiet_sc</code>)</b> hoặc file mẫu. Mỗi lần upload hệ thống <b>chỉ nhập thêm các mục chưa có</b>, tự bỏ qua phiếu đã có.</p><input type="file" id="xfile" accept=".xlsx,.xls,.csv"></div>
-        <div class="card"><h3>3. Xuất báo cáo và dữ liệu</h3><p>File Excel có trang Dashboard cho Ban lãnh đạo (chỉ số, xếp hạng máy, xu hướng 12 tháng, việc cần xử lý) và các sheet dữ liệu cùng định dạng file mẫu để sao lưu.</p><button class="btn y" data-act="export">Xuất báo cáo Excel</button></div>
+        <div class="card"><h3>2. Upload file chi phí / dữ liệu, khôi phục</h3><p><b>Upload trực tiếp file <code>TH_Chi_Phí_Sửa_Chữa</code> của công ty (sheet <code>Chi_tiet_sc</code>)</b> hoặc file mẫu. Mỗi lần upload hệ thống <b>chỉ nhập thêm các mục chưa có</b>, tự bỏ qua phiếu đã có.</p><p><b>Khi mất dữ liệu:</b> chọn file báo cáo Excel đã xuất ở mục 3 hoặc tệp sao lưu ở mục 4, web cho xem phần đang thiếu rồi mới khôi phục.</p><input type="file" id="xfile" style="max-width:100%" accept=".xlsx,.xls,.csv,.json"></div>
+        <div class="card"><h3>3. Xuất báo cáo và dữ liệu</h3><p>File Excel có trang Dashboard cho Ban lãnh đạo (chỉ số, xếp hạng máy, xu hướng 12 tháng, việc cần xử lý) và các sheet số liệu để xem, lọc.${ro() ? '' : ` File cũng là bản sao lưu: khi mất dữ liệu, tải lại file này ở mục 2. Muốn sửa số liệu hàng loạt thì dùng file mẫu.`}</p><button class="btn y" data-act="export">Xuất báo cáo Excel</button></div>
         ${ro() ? '' : `<div class="card ${bkAge() == null || bkAge() >= BK_DAYS ? 'amb' : 'ok'}"><h3>4. Sao lưu toàn bộ dữ liệu</h3><p>Tải tất cả số liệu về một tệp, cất ở máy tính hoặc ổ chung của công ty. Tệp có chi phí và email người dùng, không gửi ra ngoài. Ảnh, chứng từ không nằm trong tệp.</p><p>${bkAge() == null ? '<b>Chưa sao lưu lần nào.</b>' : `Lần gần nhất: <b>${fd(ymd(new Date(S.set.last_backup_at)))}</b>`}</p><button class="btn y" data-act="backup">Tải tệp sao lưu</button></div>`}
       </div>
-      ${P ? `<h2>Kiểm tra trước khi nhập: ${esc(P.name)}</h2>
+      ${P?.rs ? drawRestore(P) : P ? `<h2>Kiểm tra trước khi nhập: ${esc(P.name)}</h2>
         <div class="cards"><div class="card"><b>${P.eq.length}</b>thiết bị${P.eq.length ? ` (${P.eq.filter(o => o.is_main ?? S.byCode[o.code]?.is_main).length} thiết bị chính)` : ''}</div>${P.pjNew.length ? `<div class="card"><b>${P.pjNew.length}</b>dự án mới</div>` : ''}${P.partsNew.length ? `<div class="card"><b>${P.partsNew.length}</b>vật tư mới vào danh mục kho</div>` : ''}${P.kits.length || P.kitSame ? `<div class="card"><b>${P.kits.length}</b>máy được ghi định mức lọc, dầu${P.kitSame ? ` (${P.kitSame} máy không đổi)` : ''}</div>` : ''}<div class="card"><b>${P.hours.length}</b>dòng giờ</div><div class="card"><b>${P.maint.length}</b>lần bảo dưỡng</div><div class="card"><b>${P.certs.length}</b>giấy tờ</div><div class="card ok"><b>${P.reps.length}</b>sửa chữa MỚI sẽ nhập (${sum(P.reps, ([, g]) => g.items.length)} vật tư)</div>${P.repsSkip?.length ? `<div class="card"><b>${P.repsSkip.length}</b>sửa chữa đã có (bỏ qua)</div>` : ''}<div class="card"><b>${P.docs.length}</b>phiếu kho (${sum(P.docs, g => g.lines.length)} dòng hàng)</div></div>
         ${P.pjNew.length ? `<p class="note">Dự án mới sẽ thêm: <b>${esc(P.pjNew.map(x => x.name).join(', '))}</b></p>` : ''}
         ${P.kits.some(k => k.old.length) ? `<p class="err">${P.kits.filter(k => k.old.length).length} máy đã có định mức trên web, định mức cũ sẽ được thay bằng định mức trong file: <b>${esc(P.kits.filter(k => k.old.length).map(k => k.code).join(', '))}</b></p>` : ''}
@@ -3008,7 +3142,7 @@ document.addEventListener('click', async ev => {
       case 'backup': b.disabled = true; try { await backup(); } finally { b.disabled = false; } break;
       case 'export': await exportAll(b.dataset.a, b.dataset.b); break;
       case 'cancel-import': XP = null; render(false); break;
-      case 'do-import': { b.disabled = true; const say = t => { $('#imsg').textContent = t; }; try { const r = await runImport(say); XP = null; toast('Đã nhập xong'); await render(false); $('#main').insertAdjacentHTML('afterbegin', `<p class="pill ok" style="margin-top:16px">${esc(r)}</p>`); } catch (e) { say(''); $('#imsg').innerHTML = `<span class="err">Lỗi khi nhập: ${esc(msg(e))}. Phần đã nhập trước lỗi vẫn được giữ; sửa file rồi nhập lại.</span>`; b.disabled = false; } break; }
+      case 'do-import': { b.disabled = true; const say = t => { $('#imsg').textContent = t; }; try { const r = await runImport(say); XP = null; toast('Đã nhập xong'); await render(false); $('#main').insertAdjacentHTML('afterbegin', `<p class="pill ok" style="margin-top:16px">${esc(r)}</p>`); } catch (e) { say(''); $('#imsg').innerHTML = `<span class="err">Lỗi khi nhập: ${esc(msg(e))}. ${XP?.rs ? 'Chọn lại file để làm tiếp, web chỉ thêm phần còn thiếu.' : 'Phần đã nhập trước lỗi vẫn được giữ; sửa file rồi nhập lại.'}</span>`; b.disabled = false; } break; }
       case 'unseed': confirmBox('Xóa tất cả máy mẫu và dữ liệu đi kèm?', async () => { await q(sb.from('tb_equipment').delete().eq('is_sample', true)); await q(sb.from('tb_parts').delete().eq('note', 'Dữ liệu mẫu')); await loadCore(); }); break;
       case 'acc-new': openAcc(); break;
       case 'acc-pass': openAccPass(id); break;
