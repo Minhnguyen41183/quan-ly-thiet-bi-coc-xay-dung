@@ -40,7 +40,7 @@ function authError(e: { code?: string; message: string }) {
   return new Error(e.message);
 }
 
-export async function handle(req: Request): Promise<Response> {
+async function handle(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return reply(405, { error: 'Chỉ nhận POST' });
   try {
@@ -105,4 +105,4 @@ export async function handle(req: Request): Promise<Response> {
   }
 }
 
-if (import.meta.main) Deno.serve(handle);
+Deno.serve(handle);
