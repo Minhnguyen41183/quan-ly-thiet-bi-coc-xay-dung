@@ -7,6 +7,6 @@ Web quản lý thiết bị thi công của Công ty Cổ phần Cọc và Xây 
 - `logo/fecon.png`: logo trên web và biểu mẫu Excel. `icons/`: biểu tượng app.
 - `vendor/`: thư viện Supabase, đọc ghi Excel và tạo mã QR.
 - Cơ sở dữ liệu: dự án Supabase `quan-ly-thiet-bi-fecon-coc-xay-dung`, các bảng có tiền tố `tb_`. Cấu trúc nằm trong lịch sử migration của dự án; từ migration 005 có bản sao trong `supabase/`.
-- Sao lưu: Quản trị, Nhập xuất Excel, mục 4. Tệp có chi phí và email người dùng, không đưa lên kho mã này.
+- Sao lưu: Quản trị, Nhập xuất Excel, mục 4, hoặc file báo cáo Excel ở mục 3 (sheet cuối `DuLieuKhoiPhuc` chứa đủ các bảng, trừ người dùng). Khôi phục: chọn một trong hai file đó ở mục 2. Thêm bảng mới thì thêm vào `BK_TABLES` và `RS` trong `app.js`. Tệp có chi phí và email người dùng, không đưa lên kho mã này.
 
 Người đăng ký đầu tiên tự động là Quản lý, những người sau chờ Quản lý duyệt.

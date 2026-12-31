@@ -372,3 +372,5 @@ body.ro #quick,body.ro label:has(> input[type=file]),body.ro input[type=file],bo
 /* ô tick trong phiếu bảo dưỡng: không giãn hay co theo ô nhập của bảng và lưới */
 .modal .chk input[type=checkbox], #ov .chk input[type=checkbox] { flex: none; width: 20px; height: 20px; min-width: 20px; min-height: 0; padding: 0; margin: 0; }
 #ov .lines .chk { justify-content: flex-start; gap: 8px; margin: 0 0 4px; }
+.card p b{display:inline;font-size:inherit;color:inherit}
+.card code{overflow-wrap:anywhere}
