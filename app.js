@@ -61,6 +61,18 @@ const ROLE = { quan_ly: 'P.QLTB (toàn quyền)', lanh_dao: 'BLĐ (chỉ xem bá
 
 function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('on'), 2600); }
 const msg = e => (e && (e.message || e.error_description)) || String(e);
+// Tài khoản số điện thoại lưu bằng email nội bộ (không gửi thư, không cần SMS). Phải giống PHONE_DOMAIN trong supabase/functions/tai-khoan
+const PHONE_DOMAIN = 'sdt.fecon-cxd.invalid';
+const loginEmail = s => { s = s.trim(); if (s.includes('@')) return s; const p = s.replace(/[\s.\-()]/g, '').replace(/^(\+84|84)(?=\d{9}$)/, '0'); return /^0[35789]\d{8}$/.test(p) ? `${p}@${PHONE_DOMAIN}` : null; };
+const loginName = e => (e || '').replace('@' + PHONE_DOMAIN, '');
+// gọi hàm máy chủ quản lý tài khoản, lấy đúng câu báo lỗi của máy chủ
+async function account(body) {
+  const { data, error } = await sb.functions.invoke('tai-khoan', { body });
+  if (!error) return data;
+  const t = await error.context?.json?.().catch(() => null);
+  throw new Error(t?.error || (navigator.onLine ? 'Chưa kết nối được máy chủ tạo tài khoản, hãy thử lại' : 'Chưa có mạng, hãy thử lại khi có sóng'));
+}
+const newPass = () => { const c = 'abcdefghjkmnpqrstuvwxyz23456789'; return Array.from(crypto.getRandomValues(new Uint32Array(8)), n => c[n % c.length]).join(''); };
 async function q(p) { const { data, error } = await p; if (error) throw error; return data; }
 async function all(table, sel = '*', f = x => x) { // đọc hết các dòng (vượt giới hạn 1000 dòng)
   const out = []; for (let i = 0; ; i += 1000) { const d = await q(f(sb.from(table).select(sel)).range(i, i + 999)); out.push(...d); if (d.length < 1000) return out; }
@@ -2557,8 +2569,9 @@ VIEWS['nguoi-dung'] = {
     if (!mgr() || ro()) return '<p class="pad">Chỉ quản lý mới dùng được trang này.</p>';
     const c = cfg();
     return `<h1 class="pad">Người dùng và cài đặt</h1>
-      <p>Người mới tự đăng ký tại trang đăng nhập, sau đó quản lý duyệt ở đây. Có 3 loại tài khoản: <b>P.QLTB</b> có toàn quyền. <b>BLĐ</b> chỉ xem các trang báo cáo. <b>Thợ vận hành</b> là một tài khoản dùng chung, chỉ khai giờ máy, tình trạng, dầu, bảo dưỡng (dầu, lọc), kiểm tra trước ca và báo hỏng, mỗi lần khai phải ghi họ tên.${(V.pr || []).some(p => p.role === 'tho') ? ' <b>Thư ký P.QLTB</b> là loại cũ: nhập liệu cho tất cả máy, không thấy chi phí, không duyệt và không xóa.' : ''}</p>
-      ${tbl('stack', ['Email', 'Họ tên', 'Ngày đăng ký', 'Vai trò', ''], (V.pr || []).map(p => `<tr><td>${esc(p.email)}</td><td>${esc(p.full_name)}</td><td>${fd(p.created_at?.slice(0, 10))}</td><td><select id="role-${p.id}" ${p.id === S.user.id ? 'disabled' : ''}>${Object.entries(ROLE).filter(([k]) => k !== 'tho' || p.role === 'tho').map(([k, v]) => `<option value="${k}" ${k === p.role ? 'selected' : ''}>${v}</option>`).join('')}</select></td><td>${p.id === S.user.id ? '<span class="note">Bạn</span>' : `<button class="btn sm" data-act="set-role" data-id="${p.id}">Lưu</button> <button class="btn sm del" data-act="del-row" data-t="tb_members" data-id="${p.id}">Gỡ</button>`}</td></tr>`))}
+      <div class="bar"><button class="btn y" data-act="acc-new">Tạo tài khoản</button></div>
+      <p>Bấm <b>Tạo tài khoản</b> để cấp tài khoản bằng email hoặc số điện thoại, dùng được ngay. Người mới cũng có thể tự đăng ký tại trang đăng nhập, sau đó quản lý duyệt ở đây. Có 3 loại tài khoản: <b>P.QLTB</b> có toàn quyền. <b>BLĐ</b> chỉ xem các trang báo cáo. <b>Thợ vận hành</b> là một tài khoản dùng chung, chỉ khai giờ máy, tình trạng, dầu, bảo dưỡng (dầu, lọc), kiểm tra trước ca và báo hỏng, mỗi lần khai phải ghi họ tên.${(V.pr || []).some(p => p.role === 'tho') ? ' <b>Thư ký P.QLTB</b> là loại cũ: nhập liệu cho tất cả máy, không thấy chi phí, không duyệt và không xóa.' : ''}</p>
+      ${tbl('stack', ['Email, số điện thoại', 'Họ tên', 'Ngày đăng ký', 'Vai trò', ''], (V.pr || []).map(p => `<tr><td>${esc(p.email)}</td><td>${esc(p.full_name)}</td><td>${fd(p.created_at?.slice(0, 10))}</td><td><select id="role-${p.id}" ${p.id === S.user.id ? 'disabled' : ''}>${Object.entries(ROLE).filter(([k]) => k !== 'tho' || p.role === 'tho').map(([k, v]) => `<option value="${k}" ${k === p.role ? 'selected' : ''}>${v}</option>`).join('')}</select></td><td>${p.id === S.user.id ? '<span class="note">Bạn</span>' : `<button class="btn sm" data-act="set-role" data-id="${p.id}">Lưu</button> <button class="btn sm ghost" data-act="acc-pass" data-id="${p.id}">Đặt mật khẩu</button> <button class="btn sm del" data-act="del-row" data-t="tb_members" data-id="${p.id}">Gỡ</button>`}</td></tr>`))}
       <h2>Cài đặt cảnh báo và đánh giá</h2>
       <form id="setf" class="grid2" style="max-width:760px">
         <label>Tên công ty hiển thị<input id="s-company" value="${esc(c.company)}"></label>
@@ -2574,6 +2587,18 @@ VIEWS['nguoi-dung'] = {
       </form>`;
   }
 };
+
+const passFld = () => fld('password', 'Mật khẩu *', newPass(), 'text', 'required minlength="6" maxlength="72" autocomplete="off" autocapitalize="none" spellcheck="false"');
+function openAcc() {
+  modal('Tạo tài khoản', `<div class="grid2">${fld('full_name', 'Họ tên *', '', 'text', 'required maxlength="100" autocomplete="off"')}${fld('login', 'Email hoặc số điện thoại *', '', 'text', 'required autocomplete="off" autocapitalize="none" spellcheck="false"')}${passFld()}${sel('role', 'Vai trò', ['van_hanh', 'lanh_dao', 'quan_ly'].map(k => [k, ROLE[k]]), 'van_hanh')}</div>
+    <p class="note">Ghi lại mật khẩu và gửi cho nhân viên trước khi bấm Lưu, vì sau đó không xem lại được. Nhân viên đăng nhập ngay bằng email hoặc số điện thoại này, không cần email xác nhận.</p>`,
+    async v => { if (!loginEmail(v.login)) throw new Error('Nhập đúng email hoặc số di động 10 chữ số'); await account({ action: 'create', ...v }); });
+}
+function openAccPass(id) {
+  const p = V.pr.find(x => x.id === id);
+  modal('Đặt mật khẩu mới', `<p>${esc(p.full_name || '')} · ${esc(p.email || '')}</p>${passFld()}<p class="note">Ghi lại mật khẩu và gửi cho nhân viên trước khi bấm Lưu. Mật khẩu cũ sẽ không dùng được nữa.</p>`,
+    async v => { await account({ action: 'password', id, password: v.password }); });
+}
 
 // ---------- hộp thoại nhập liệu ----------
 let M = null, RL = [];
@@ -2985,6 +3010,8 @@ document.addEventListener('click', async ev => {
       case 'cancel-import': XP = null; render(false); break;
       case 'do-import': { b.disabled = true; const say = t => { $('#imsg').textContent = t; }; try { const r = await runImport(say); XP = null; toast('Đã nhập xong'); await render(false); $('#main').insertAdjacentHTML('afterbegin', `<p class="pill ok" style="margin-top:16px">${esc(r)}</p>`); } catch (e) { say(''); $('#imsg').innerHTML = `<span class="err">Lỗi khi nhập: ${esc(msg(e))}. Phần đã nhập trước lỗi vẫn được giữ; sửa file rồi nhập lại.</span>`; b.disabled = false; } break; }
       case 'unseed': confirmBox('Xóa tất cả máy mẫu và dữ liệu đi kèm?', async () => { await q(sb.from('tb_equipment').delete().eq('is_sample', true)); await q(sb.from('tb_parts').delete().eq('note', 'Dữ liệu mẫu')); await loadCore(); }); break;
+      case 'acc-new': openAcc(); break;
+      case 'acc-pass': openAccPass(id); break;
       case 'set-role': await q(sb.from('tb_members').update({ role: $('#role-' + id).value, companies: null }).eq('id', id)); toast('Đã cập nhật'); break;
       case 'net-retry': b.disabled = true; try { await loadCore(); if (S.off) toast('Vẫn chưa có mạng'); else { await render(true); await flushQueue(); } } finally { b.disabled = false; } break;
       case 'q-retry': await flushQueue(); break;
@@ -3003,7 +3030,7 @@ function loginView(mode = 'in', note = '') {
   const T = { in: 'Đăng nhập', up: 'Đăng ký tài khoản', forgot: 'Quên mật khẩu', reset: 'Đặt mật khẩu mới' }[mode];
   $('#main').innerHTML = `<form class="login" id="lf"><h1>${T}</h1>
     ${mode === 'up' ? '<label>Họ tên<input id="l-name" required autocomplete="name"></label>' : ''}
-    ${mode !== 'reset' ? '<label>Email<input type="email" id="l-email" required autocomplete="email"></label>' : ''}
+    ${mode !== 'reset' ? (mode === 'up' ? '<label>Email<input type="email" id="l-email" required autocomplete="email"></label>' : '<label>Email hoặc số điện thoại<input id="l-email" required autocomplete="username" autocapitalize="none" spellcheck="false"></label>') : ''}
     ${mode !== 'forgot' ? `<label>${mode === 'reset' ? 'Mật khẩu mới' : 'Mật khẩu'}<input type="password" id="l-pass" required minlength="6" autocomplete="${mode === 'in' ? 'current-password' : 'new-password'}"></label>` : ''}
     <p class="err" id="lerr">${esc(note)}</p><button class="btn y">${{ in: 'Đăng nhập', up: 'Đăng ký', forgot: 'Gửi email đặt lại mật khẩu', reset: 'Lưu mật khẩu mới' }[mode]}</button>
     ${mode === 'in' ? '<button type="button" class="btn ghost" data-m="forgot">Quên mật khẩu?</button>' : ''}
@@ -3011,14 +3038,16 @@ function loginView(mode = 'in', note = '') {
     <p class="note">${{ up: 'Sau khi đăng ký, quản lý cần duyệt tài khoản thì bạn mới xem được dữ liệu.', in: 'Quét tem QR trên máy sẽ mở thẳng hồ sơ máy sau khi đăng nhập.', forgot: 'Mở email, bấm vào link trong thư rồi đặt mật khẩu mới. Nếu không thấy thư, xem trong mục Thư rác.', reset: 'Mật khẩu ít nhất 6 ký tự.' }[mode]}</p></form>`;
   $$('#lf [data-m]').forEach(b => b.onclick = () => loginView(b.dataset.m));
   $('#lf').onsubmit = async ev => { ev.preventDefault(); const btn = $('#lf .btn.y'); btn.disabled = true;
-    const email = $('#l-email')?.value.trim(), password = $('#l-pass')?.value;
+    const email = mode === 'reset' ? null : loginEmail($('#l-email').value), password = $('#l-pass')?.value;
+    const stop = mode !== 'reset' && !email ? 'Nhập đúng email hoặc số di động 10 chữ số' : mode === 'forgot' && email.endsWith('@' + PHONE_DOMAIN) ? 'Tài khoản số điện thoại không nhận được email. Nhờ P.QLTB đặt lại mật khẩu cho bạn.' : '';
+    if (stop) { $('#lerr').textContent = stop; btn.disabled = false; return; }
     let r;
     if (mode === 'in') r = await sb.auth.signInWithPassword({ email, password });
     else if (mode === 'up') r = await sb.auth.signUp({ email, password, options: { data: { full_name: $('#l-name').value.trim() }, emailRedirectTo: BASE } });
     else if (mode === 'forgot') r = await sb.auth.resetPasswordForEmail(email, { redirectTo: BASE });
     else r = await sb.auth.updateUser({ password });
     btn.disabled = false;
-    if (r.error) { $('#lerr').textContent = r.error.message === 'Invalid login credentials' ? 'Sai email hoặc mật khẩu' : r.error.message; return; }
+    if (r.error) { $('#lerr').textContent = r.error.message === 'Invalid login credentials' ? 'Sai email, số điện thoại hoặc mật khẩu' : r.error.message; return; }
     if (mode === 'forgot') { $('#lerr').textContent = ''; $('#lf .note').textContent = 'Đã gửi email đặt lại mật khẩu tới ' + email + '. Mở email, bấm vào link trong thư rồi đặt mật khẩu mới.'; return; }
     if (mode === 'up' && !r.data.session) { loginView('in', 'Đã gửi email xác nhận. Mở email, bấm vào link xác nhận rồi đăng nhập.'); return; }
     if (mode === 'reset') { recovering = false; toast('Đã đổi mật khẩu'); start((await sb.auth.getSession()).data.session); return; }
@@ -3029,7 +3058,7 @@ async function start(session) {
   if (!session) { S.prof = null; loginView(); return; }
   S.user = session.user;
   try { if (!navigator.onLine) throw new Error('offline'); S.prof = await q(sb.from('tb_members').select('*').eq('id', S.user.id).maybeSingle()); } catch (e) { const s = offline(e) ? await snapGet() : null; if (s?.uid !== S.user.id) { $('#main').innerHTML = `<p class="err pad">${offline(e) ? 'Chưa có mạng và máy này chưa lưu dữ liệu. Hãy mở lại khi có sóng.' : esc(msg(e))}</p>`; return; } S.prof = s.prof; }
-  $('#who').innerHTML = `<span>${esc(S.prof?.full_name || S.user.email)} · ${ROLE[S.prof?.role] || ''}</span><button data-act="logout">Đăng xuất</button>`;
+  $('#who').innerHTML = `<span>${esc(S.prof?.full_name || loginName(S.user.email))} · ${ROLE[S.prof?.role] || ''}</span><button data-act="logout">Đăng xuất</button>`;
   if (!S.prof || S.prof.role === 'cho_duyet') { S.prof = null; $('#main').innerHTML = '<div class="login"><h1>Tài khoản đang chờ duyệt</h1><p>Nhờ quản lý vào mục Người dùng để cấp quyền cho bạn, sau đó tải lại trang.</p></div>'; return; }
   document.body.classList.toggle('ro', ro());
   $('#nav').hidden = vh(); document.body.classList.toggle('vh', vh()); $$('#nav a').forEach(a => a.hidden = ro() ? a.dataset.g !== 'bao-cao' : 'mgr' in a.dataset && !mgr()); $$('#nav [data-tho]').forEach(a => a.hidden = true);
